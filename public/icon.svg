@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="30%" r="75%">
+      <stop offset="0%" stop-color="#23232A" />
+      <stop offset="100%" stop-color="#111113" />
+    </radialGradient>
+    <radialGradient id="amberGrad" cx="50%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#F7C271" />
+      <stop offset="100%" stop-color="#C97E24" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <rect x="6" y="6" width="500" height="500" rx="106" fill="none" stroke="#2F2F38" stroke-width="4" />
+  <circle cx="256" cy="256" r="184" fill="#0C0C0E" stroke="#2E2E37" stroke-width="3" />
+  <circle cx="256" cy="256" r="160" fill="none" stroke="#1E1E24" stroke-width="2" />
+  <circle cx="256" cy="256" r="142" fill="none" stroke="#1B1B21" stroke-width="2" />
+  <circle cx="256" cy="256" r="124" fill="none" stroke="#22222A" stroke-width="2" />
+  <circle cx="256" cy="256" r="106" fill="none" stroke="#1A1A20" stroke-width="2" />
+  <circle cx="256" cy="256" r="78" fill="url(#amberGrad)" />
+  <circle cx="256" cy="256" r="68" fill="none" stroke="#111113" stroke-opacity="0.18" stroke-width="2" />
+  <circle cx="256" cy="256" r="18" fill="#111113" />
+  <!-- Minimal tonearm highlight -->
+  <path d="M388 124 L350 286 L332 308" fill="none" stroke="#E5E5E0" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="388" cy="124" r="18" fill="#2A2A32" stroke="#E59A3D" stroke-width="4" />
+</svg>

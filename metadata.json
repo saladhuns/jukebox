@@ -1,0 +1,6 @@
+{
+  "name": "Sonore",
+  "description": "Jukebox MP3 haute fidélité avec égaliseur 10 bandes, filtres multimodes, réverbération à convolution, vocoder, écho stéréo et effets vinyle en temps réel.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

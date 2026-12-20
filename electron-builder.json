@@ -1,0 +1,33 @@
+{
+  "appId": "com.sonore.jukebox",
+  "productName": "Sonore",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*"
+  ],
+  "extraMetadata": {
+    "main": "electron/main.cjs"
+  },
+  "mac": {
+    "category": "public.app-category.music",
+    "icon": "public/icon-1024.png",
+    "darkModeSupport": true,
+    "target": [
+      {
+        "target": "dmg",
+        "arch": ["arm64", "x64"]
+      },
+      {
+        "target": "zip",
+        "arch": ["arm64", "x64"]
+      }
+    ]
+  },
+  "dmg": {
+    "title": "Sonore — Jukebox Studio",
+    "backgroundColor": "#111113"
+  }
+}
