@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, Menu, session, shell } = require('electron');
 const path = require('path');
+const { registerIpc } = require('./ipc.cjs');
 
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 
@@ -40,6 +41,15 @@ function createWindow() {
   }
 
   return win;
+}
+
+/** YouTube requires embedding apps to identify themselves; file:// pages send no Referer. */
+function identifyToYouTube() {
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['https://www.youtube-nocookie.com/embed/*'] },
+    ({ requestHeaders }, callback) =>
+      callback({ requestHeaders: { ...requestHeaders, Referer: 'https://com.sonore.jukebox' } })
+  );
 }
 
 function buildMacMenu() {
@@ -100,6 +110,8 @@ function buildMacMenu() {
 
 app.whenReady().then(() => {
   app.setName('Sonore');
+  registerIpc();
+  identifyToYouTube();
   buildMacMenu();
   createWindow();
 
