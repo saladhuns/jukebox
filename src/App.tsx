@@ -20,6 +20,9 @@ import { encodeCompactMonoMp3ForTranscription, renderStemMixBuffer } from './aud
 import { cloneFx, createDefaultFxState, GLOBAL_PRESETS } from './audio/presets';
 import { STEM_META, createDefaultStemMix, separateAudioIntoStems } from './audio/stemSeparator';
 import { EffectsRack } from './components/EffectsRack';
+import { EncoderPanel } from './components/EncoderPanel';
+import { GeminiKeyPanel } from './components/GeminiKeyPanel';
+import { YouTubePanel } from './components/YouTubePanel';
 import { KaraokeView } from './components/KaraokeView';
 import { LibraryPanel } from './components/LibraryPanel';
 import { LiveInfoBanner } from './components/LiveInfoBanner';
@@ -49,6 +52,7 @@ import {
   type DiscoveredAudioFile,
 } from './utils/folderImport';
 import { readId3Tags, type ParsedId3Tags } from './utils/id3Parser';
+import { requestKaraoke, translateLyrics } from './utils/karaokeApi';
 import {
   buildTrackLyricsKey,
   deleteSavedLyrics,
@@ -441,7 +445,7 @@ export default function App() {
         album: currentTrack.album,
         artwork: currentTrack.coverUrl
           ? [{ src: currentTrack.coverUrl, sizes: '512x512', type: 'image/jpeg' }]
-          : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
+          : [{ src: './pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
       });
       ms.playbackState = isPlaying ? 'playing' : 'paused';
       ms.setActionHandler('play', () => handleTogglePlay());
@@ -488,6 +492,8 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      // These shortcuts drive the local player, not the YouTube one
+      if (activeTab === 'youtube') return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -506,7 +512,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, duration]);
+  }, [handleTogglePlay, duration, activeTab]);
+
+  const pauseLocalPlayback = useCallback(() => {
+    if (!audioEngine.getIsPlaying()) return;
+    audioEngine.pause();
+    setIsPlaying(false);
+  }, []);
 
   const handleSelectTrack = (track: Track) => {
     const isLoaded =
@@ -874,22 +886,17 @@ export default function App() {
 
       const { base64, mimeType } = await encodeCompactMonoMp3ForTranscription(srcBuf, 300);
 
-      const resp = await fetch('/api/karaoke/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await requestKaraoke(
+        'transcribe',
+        {
           audioBase64: base64,
           mimeType,
           title: currentTrack.title,
           artist: currentTrack.artist,
-          durationSec: srcBuf.duration,
-        }),
-      });
-
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        throw new Error(data?.error || 'Impossible de transcrire cet audio.');
-      }
+          durationSec: Math.min(srcBuf.duration, 300),
+        },
+        'Impossible de transcrire cet audio.'
+      );
 
       const rawLines = Array.isArray(data?.lines) ? data.lines : [];
       if (rawLines.length === 0) {
@@ -939,32 +946,7 @@ export default function App() {
       setIsTranslating(true);
       setTranscribeError(null);
       try {
-        const resp = await fetch('/api/karaoke/translate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            lines: targetLyrics.lines.map((l) => l.text),
-            title,
-            artist,
-          }),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          throw new Error(data?.error || 'Impossible de traduire les paroles en français.');
-        }
-
-        const translations = Array.isArray(data?.translations) ? data.translations : [];
-        const updated: KaraokeLyrics = {
-          ...targetLyrics,
-          translationLang: 'fr',
-          language:
-            targetLyrics.language ||
-            (typeof data?.detectedLanguage === 'string' ? data.detectedLanguage : undefined),
-          lines: targetLyrics.lines.map((line, i) => ({
-            ...line,
-            translation: typeof translations[i] === 'string' ? translations[i] : line.translation,
-          })),
-        };
+        const updated = await translateLyrics(targetLyrics, title, artist);
         saveLyrics(updated);
         if (currentTrackIdRef.current && buildTrackLyricsKey(tracksRef.current.find((t) => t.id === currentTrackIdRef.current) ?? tracksRef.current[0]) === targetLyrics.trackKey) {
           setCurrentLyrics(updated);
@@ -1070,7 +1052,7 @@ export default function App() {
         <div
           className={`max-w-[1380px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8 ${
             window.sonoreDesktop?.isElectron && window.sonoreDesktop.platform === 'darwin'
-              ? 'pl-24'
+              ? 'pl-24 sm:pl-24'
               : ''
           }`}
         >
@@ -1095,6 +1077,8 @@ export default function App() {
               { id: 'stems' as ActiveTab, label: 'Pistes' },
               { id: 'effects' as ActiveTab, label: 'Studio FX' },
               { id: 'library' as ActiveTab, label: 'Bibliothèque' },
+              { id: 'encoder' as ActiveTab, label: 'Encodeur' },
+              { id: 'youtube' as ActiveTab, label: 'YouTube' },
             ].map((item) => (
               <button
                 key={item.id}
@@ -1129,6 +1113,7 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5 pb-24">
         {/* Always-visible live ID3 & now-playing banner window */}
+        {activeTab !== 'youtube' && (
         <LiveInfoBanner
           track={currentTrack}
           isPlaying={isPlaying}
@@ -1143,6 +1128,7 @@ export default function App() {
           onPrev={handlePrev}
           onNext={() => handleNext(false)}
         />
+        )}
 
         {errorBanner && (
           <div className="flex items-center justify-between gap-4 rounded-lg bg-[#2A1B1B] border border-[#5A2D2D] px-4 py-2.5 text-xs text-[#F28B82]">
@@ -1418,6 +1404,7 @@ export default function App() {
         )}
 
         {/* KARAOKE (Word-by-word highlighted lyrics stage) */}
+        {(activeTab === 'karaoke' || activeTab === 'youtube') && <GeminiKeyPanel />}
         {activeTab === 'karaoke' && (
           <KaraokeView
             track={currentTrack}
@@ -1509,10 +1496,18 @@ export default function App() {
             onFilteredTracksChange={handleFilteredTracksChange}
           />
         )}
+
+        {/* YOUTUBE (official player, unmounted on leave so it never plays in the background) */}
+        {activeTab === 'youtube' && <YouTubePanel onPlay={pauseLocalPlayback} />}
+
+        {/* ENCODER stays mounted so a running job survives tab changes */}
+        <div className={activeTab === 'encoder' ? '' : 'hidden'}>
+          <EncoderPanel onImport={handleImportDiscovered} />
+        </div>
       </main>
 
       {/* Persistent Compact Mini-Player Bar on secondary tabs */}
-      {activeTab !== 'deck' && currentTrack && (
+      {activeTab !== 'deck' && activeTab !== 'youtube' && currentTrack && (
         <div className="fixed bottom-0 inset-x-0 z-30 bg-[#151518]/95 backdrop-blur border-t border-[#2A2A31]">
           <div className="max-w-[1380px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0 flex-1">
