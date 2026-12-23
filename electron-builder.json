@@ -6,7 +6,8 @@
   },
   "files": [
     "dist/**/*",
-    "electron/**/*"
+    "electron/**/*",
+    "!node_modules/**/*"
   ],
   "extraMetadata": {
     "main": "electron/main.cjs"
@@ -15,6 +16,8 @@
     "category": "public.app-category.music",
     "icon": "public/icon-1024.png",
     "darkModeSupport": true,
+    "identity": "-",
+    "hardenedRuntime": false,
     "target": [
       {
         "target": "dmg",
