@@ -23,6 +23,8 @@ export function MacInstallFooterBar() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {!window.sonoreDesktop && (
+              <>
             <a
               href="/api/download/claude-guide"
               download="CLAUDE_REPRISE.md"
@@ -40,6 +42,8 @@ export function MacInstallFooterBar() {
               <FileArchive className="w-3.5 h-3.5 text-[#E59A3D]" />
               Télécharger ZIP
             </a>
+              </>
+            )}
 
             {!isInstalled && (
               <>

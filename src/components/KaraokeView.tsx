@@ -38,6 +38,8 @@ interface KaraokeViewProps {
   isTranscribing: boolean;
   isTranslating: boolean;
   transcribeError: string | null;
+  /** The full-screen stage would cover an embedded video, so it can be turned off. */
+  allowStage?: boolean;
   onTogglePlay: () => void;
   onSeek: (sec: number) => void;
   onUpdateLyrics: (next: KaraokeLyrics | null) => void;
@@ -67,6 +69,7 @@ export function KaraokeView({
   isTranscribing,
   isTranslating,
   transcribeError,
+  allowStage = true,
   onTogglePlay,
   onSeek,
   onUpdateLyrics,
@@ -345,7 +348,7 @@ export function KaraokeView({
           </button>
 
           {/* Fullscreen stage */}
-          <button
+          {allowStage && <button
             type="button"
             onClick={() => setStageFullscreen((v) => !v)}
             aria-label={stageFullscreen ? 'Quitter le plein écran' : 'Mode scène plein écran'}
@@ -357,7 +360,7 @@ export function KaraokeView({
               <Maximize2 className="w-3.5 h-3.5" />
             )}
             <span className="hidden sm:inline">{stageFullscreen ? 'Réduire' : 'Scène'}</span>
-          </button>
+          </button>}
         </div>
       </section>
 
