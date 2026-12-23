@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { SonoreDesktop } from '../types/desktop';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -7,10 +8,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 declare global {
   interface Window {
-    sonoreDesktop?: {
-      isElectron: boolean;
-      platform: string;
-    };
+    sonoreDesktop?: SonoreDesktop;
   }
 }
 
