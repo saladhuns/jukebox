@@ -23,6 +23,46 @@ export interface Track {
   bpm?: string;
   tagVersion?: string;
   metadataLoaded?: boolean;
+  isStem?: boolean;
+  stemLabel?: string;
+  virtualBuffer?: AudioBuffer;
+}
+
+export type StemId = 'vocals' | 'bass' | 'drums' | 'instruments';
+
+export interface StemMixChannel {
+  gain: number; // 0..1.5
+  pan: number; // -1..1
+  muted: boolean;
+  solo: boolean;
+}
+
+export type StemMixState = Record<StemId, StemMixChannel>;
+
+export type StemSeparationPresetId = 'balanced' | 'karaoke' | 'acapella' | 'hq' | 'custom';
+
+export interface StemSeparationSettings {
+  presetId: StemSeparationPresetId;
+  fftSize: 2048 | 4096;
+  vocalLowHz: number; // 110..420 Hz
+  vocalHighHz: number; // 2800..9000 Hz
+  centerSelectivity: number; // 0.5..2.0 (Mid/Side + phase coherence tightness)
+  vocalRemovalStrength: number; // 0.5..1.0 (mask strength for vocal/karaoke split)
+  hpssStrength: number; // 0..1.5 (harmonic/percussive separation strength)
+  bassCutoffHz: number; // 90..260 Hz
+  smoothing: number; // 0..1 (temporal + spectral anti-artifact smoothing)
+}
+
+export interface SeparatedStemSet {
+  sourceTrackId: string;
+  sourceTitle: string;
+  sourceArtist: string;
+  coverUrl: string;
+  sampleRate: number;
+  duration: number;
+  buffers: Record<StemId, AudioBuffer>;
+  waveforms: Record<StemId, number[]>;
+  settings?: StemSeparationSettings;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';
@@ -127,7 +167,32 @@ export interface GlobalPreset {
   custom?: boolean;
 }
 
-export type ActiveTab = 'deck' | 'effects' | 'library';
+export interface LyricWord {
+  text: string;
+  start: number; // seconds
+  end: number; // seconds
+}
+
+export interface LyricLine {
+  start: number; // seconds
+  end: number; // seconds
+  text: string;
+  words: LyricWord[];
+  translation?: string;
+}
+
+export type LyricsSource = 'id3' | 'lrc' | 'manual' | 'transcribed';
+
+export interface KaraokeLyrics {
+  trackKey: string;
+  source: LyricsSource;
+  offsetSec: number; // positive = show lyrics earlier, negative = delay lyrics
+  lines: LyricLine[];
+  language?: string;
+  translationLang?: string;
+}
+
+export type ActiveTab = 'deck' | 'karaoke' | 'stems' | 'effects' | 'library';
 
 export type RackModuleId =
   | 'eq'

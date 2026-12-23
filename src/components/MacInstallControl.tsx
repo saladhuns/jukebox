@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Laptop, X } from 'lucide-react';
+import { Download, FileArchive, Laptop, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export function MacInstallFooterBar() {
@@ -22,29 +22,49 @@ export function MacInstallFooterBar() {
             )}
           </div>
 
-          {!isInstalled && (
-            <div className="flex items-center gap-3">
-              {isInstallable ? (
-                <button
-                  type="button"
-                  onClick={install}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#23232A] hover:bg-[#2C2C35] text-[#F4F4F0] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#E59A3D]" />
-                  Installer l’app Mac
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowGuide(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#23232A] hover:bg-[#2C2C35] text-[#F4F4F0] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Laptop className="w-3.5 h-3.5 text-[#E59A3D]" />
-                  Installer sur Mac
-                </button>
-              )}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href="/api/download/claude-guide"
+              download="CLAUDE_REPRISE.md"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#23232A] hover:bg-[#2C2C35] text-[#F4F4F0] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#E59A3D]" />
+              CLAUDE_REPRISE.md
+            </a>
+
+            <a
+              href="/api/download/project-zip"
+              download="sonore-source.zip"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#23232A] hover:bg-[#2C2C35] text-[#F4F4F0] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FileArchive className="w-3.5 h-3.5 text-[#E59A3D]" />
+              Télécharger ZIP
+            </a>
+
+            {!isInstalled && (
+              <>
+                {isInstallable ? (
+                  <button
+                    type="button"
+                    onClick={install}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#23232A] hover:bg-[#2C2C35] text-[#F4F4F0] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#E59A3D]" />
+                    Installer l’app Mac
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowGuide(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#23232A] hover:bg-[#2C2C35] text-[#F4F4F0] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Laptop className="w-3.5 h-3.5 text-[#E59A3D]" />
+                    Installer sur Mac
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </footer>
 

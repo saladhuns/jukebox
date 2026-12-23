@@ -1,3 +1,8 @@
+export interface ParsedSyncedLyric {
+  timeSec: number;
+  text: string;
+}
+
 export interface ParsedId3Tags {
   title?: string;
   artist?: string;
@@ -9,6 +14,8 @@ export interface ParsedId3Tags {
   coverUrl?: string;
   hasEmbeddedCover: boolean;
   tagVersion?: string;
+  lyricsText?: string;
+  syncedLyrics?: ParsedSyncedLyric[];
 }
 
 const ID3V1_GENRES = [
@@ -226,6 +233,43 @@ function parsePicFrameV22(payload: Uint8Array): string | undefined {
   return URL.createObjectURL(blob);
 }
 
+function parseUsltFrame(payload: Uint8Array): string | undefined {
+  if (payload.length < 5) return undefined;
+  const encoding = payload[0];
+  let idx = 4; // skip encoding (1) + language (3)
+  const descEnd = findTerminator(payload, idx, encoding);
+  idx = descEnd + (encoding === 1 || encoding === 2 ? 2 : 1);
+  if (idx >= payload.length) return undefined;
+  const text = decodeTextBytes(payload.subarray(idx), encoding).trim();
+  return text.length > 0 ? text : undefined;
+}
+
+function parseSyltFrame(payload: Uint8Array): ParsedSyncedLyric[] | undefined {
+  if (payload.length < 8) return undefined;
+  const encoding = payload[0];
+  // 3 bytes language, 1 byte timestamp format (2 = ms), 1 byte content type
+  const timeFormat = payload[4];
+  if (timeFormat !== 2) return undefined; // only handle ms timestamps cleanly
+  let idx = 6;
+  const descEnd = findTerminator(payload, idx, encoding);
+  idx = descEnd + (encoding === 1 || encoding === 2 ? 2 : 1);
+
+  const termLen = encoding === 1 || encoding === 2 ? 2 : 1;
+  const entries: ParsedSyncedLyric[] = [];
+  while (idx + termLen + 4 <= payload.length) {
+    const end = findTerminator(payload, idx, encoding);
+    const text = decodeTextBytes(payload.subarray(idx, end), encoding).trim();
+    idx = end + termLen;
+    if (idx + 4 > payload.length) break;
+    const ms = readUint32BE(payload, idx);
+    idx += 4;
+    if (text) {
+      entries.push({ timeSec: ms / 1000, text });
+    }
+  }
+  return entries.length > 0 ? entries : undefined;
+}
+
 function assignTextFrame(result: ParsedId3Tags, id: string, text: string) {
   if (!text) return;
   switch (id) {
@@ -404,6 +448,12 @@ export async function readId3Tags(file: File): Promise<ParsedId3Tags> {
               coverTypePriority = priority;
             }
           }
+        } else if (frameId === 'SYLT' && !result.syncedLyrics) {
+          const parsedSylt = parseSyltFrame(payload);
+          if (parsedSylt) result.syncedLyrics = parsedSylt;
+        } else if (frameId === 'USLT' && !result.lyricsText) {
+          const parsedUslt = parseUsltFrame(payload);
+          if (parsedUslt) result.lyricsText = parsedUslt;
         } else if (frameId.startsWith('T') && payload.length > 1) {
           const text = decodeTextBytes(payload.subarray(1), payload[0]);
           assignTextFrame(result, frameId, text);

@@ -11,8 +11,9 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import type { Track } from '../types/audio';
+import type { KaraokeLyrics, Track } from '../types/audio';
 import { formatFileSize, formatTime } from '../utils/format';
+import { findActiveLyricPosition } from '../utils/lyricsParser';
 
 interface LiveInfoBannerProps {
   track: Track | undefined;
@@ -22,6 +23,8 @@ interface LiveInfoBannerProps {
   duration: number;
   activeEffectsLabel: string;
   scanProgress: { done: number; total: number } | null;
+  lyrics?: KaraokeLyrics | null;
+  onOpenKaraoke?: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -35,10 +38,15 @@ export function LiveInfoBanner({
   duration,
   activeEffectsLabel,
   scanProgress,
+  lyrics,
+  onOpenKaraoke,
   onTogglePlay,
   onPrev,
   onNext,
 }: LiveInfoBannerProps) {
+  const lyricPos = lyrics ? findActiveLyricPosition(lyrics, currentTime) : null;
+  const activeLyricLine =
+    lyrics && lyricPos && lyricPos.lineIndex >= 0 ? lyrics.lines[lyricPos.lineIndex] : null;
   // Expanded by default so live ID3 metadata is immediately visible as a window
   const [expanded, setExpanded] = useState(true);
   const [floating, setFloating] = useState(false);
@@ -225,6 +233,41 @@ export function LiveInfoBanner({
           style={{ width: `${progressPct}%` }}
         />
       </div>
+
+      {/* Live karaoke lyric ribbon when lyrics are loaded */}
+      {activeLyricLine && lyricPos && (
+        <button
+          type="button"
+          onClick={onOpenKaraoke}
+          className="w-full px-4 py-2 bg-[#161411] border-t border-[#3B2E1E] text-center hover:bg-[#1E1913] transition-colors cursor-pointer"
+        >
+          <span className="inline-flex flex-wrap items-baseline justify-center gap-x-1.5 text-sm sm:text-base font-display font-bold">
+            {activeLyricLine.words.map((w, wi) => {
+              const sung = wi < lyricPos.wordIndex;
+              const singing = wi === lyricPos.wordIndex;
+              return (
+                <span
+                  key={`${wi}-${w.start}`}
+                  className={
+                    singing
+                      ? 'text-[#F7C97E] underline decoration-[#E59A3D] underline-offset-4'
+                      : sung
+                        ? 'text-[#E59A3D]'
+                        : 'text-[#868690]'
+                  }
+                >
+                  {w.text}
+                </span>
+              );
+            })}
+          </span>
+          {activeLyricLine.translation && (
+            <span className="block text-xs italic text-[#C8C8CE] mt-0.5 truncate">
+              {activeLyricLine.translation}
+            </span>
+          )}
+        </button>
+      )}
 
       {/* Full ID3 metadata grid — open by default */}
       {expanded && (

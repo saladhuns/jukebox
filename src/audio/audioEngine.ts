@@ -1,4 +1,4 @@
-import type { FxState, ReverbSpace } from '../types/audio';
+import type { FxState, ReverbSpace, StemId, StemMixState } from '../types/audio';
 import { midiToFreq } from '../utils/format';
 import { EQ_FREQUENCIES } from './presets';
 
@@ -114,6 +114,13 @@ export class StudioAudioEngine {
   private ctx: AudioContext | null = null;
   private sourceNode: AudioBufferSourceNode | null = null;
   private currentBuffer: AudioBuffer | null = null;
+  // Multi-stem synchronized playback mode
+  private stemMode = false;
+  private stemBuffers: Record<StemId, AudioBuffer> | null = null;
+  private stemMix: StemMixState | null = null;
+  private stemSources: Partial<Record<StemId, AudioBufferSourceNode>> = {};
+  private stemGains: Partial<Record<StemId, GainNode>> = {};
+  private stemPanners: Partial<Record<StemId, StereoPannerNode>> = {};
   private isPlaying = false;
   private startContextTime = 0;
   private pauseOffset = 0;
@@ -732,6 +739,11 @@ export class StudioAudioEngine {
     if (this.sourceNode && this.ctx) {
       this.sourceNode.playbackRate.setTargetAtTime(clamped, this.ctx.currentTime, 0.02);
     }
+    if (this.ctx) {
+      (Object.values(this.stemSources) as (AudioBufferSourceNode | undefined)[]).forEach((src) => {
+        if (src) src.playbackRate.setTargetAtTime(clamped, this.ctx!.currentTime, 0.02);
+      });
+    }
   }
 
   public async decodeFile(file: File): Promise<AudioBuffer> {
@@ -742,6 +754,8 @@ export class StudioAudioEngine {
 
   public loadBuffer(buffer: AudioBuffer, autoPlay = false, startAt = 0) {
     this.stopSourceNode();
+    this.stemMode = false;
+    this.stemBuffers = null;
     this.currentBuffer = buffer;
     this.pauseOffset = Math.max(0, Math.min(buffer.duration, startAt));
     if (autoPlay) {
@@ -749,6 +763,45 @@ export class StudioAudioEngine {
     } else {
       this.isPlaying = false;
     }
+  }
+
+  public loadStems(
+    buffers: Record<StemId, AudioBuffer>,
+    mix: StemMixState,
+    autoPlay = false,
+    startAt = 0
+  ) {
+    this.stopSourceNode();
+    this.stemMode = true;
+    this.stemBuffers = buffers;
+    this.stemMix = mix;
+    this.currentBuffer = null;
+    const dur = buffers.vocals.duration;
+    this.pauseOffset = Math.max(0, Math.min(dur, startAt));
+    if (autoPlay) {
+      this.play(this.pauseOffset);
+    } else {
+      this.isPlaying = false;
+    }
+  }
+
+  public setStemMix(mix: StemMixState) {
+    this.stemMix = mix;
+    if (!this.ctx || !this.stemMode) return;
+    const anySolo = (Object.keys(mix) as StemId[]).some((k) => mix[k].solo);
+    const now = this.ctx.currentTime;
+    (Object.keys(mix) as StemId[]).forEach((id) => {
+      const ch = mix[id];
+      const effGain = ch.muted || (anySolo && !ch.solo) ? 0 : ch.gain;
+      const g = this.stemGains[id];
+      const p = this.stemPanners[id];
+      if (g) g.gain.setTargetAtTime(effGain, now, 0.015);
+      if (p) p.pan.setTargetAtTime(Math.max(-1, Math.min(1, ch.pan)), now, 0.015);
+    });
+  }
+
+  public isInStemMode(): boolean {
+    return this.stemMode;
   }
 
   private stopSourceNode() {
@@ -762,20 +815,97 @@ export class StudioAudioEngine {
       }
       this.sourceNode = null;
     }
+
+    (Object.keys(this.stemSources) as StemId[]).forEach((id) => {
+      const src = this.stemSources[id];
+      if (src) {
+        src.onended = null;
+        try {
+          src.stop();
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        this.stemGains[id]?.disconnect();
+        this.stemPanners[id]?.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+    this.stemSources = {};
+    this.stemGains = {};
+    this.stemPanners = {};
   }
 
   public play(offset?: number) {
-    if (!this.currentBuffer) return;
+    const dur = this.getDuration();
+    if (dur <= 0) return;
     const ctx = this.ensureContext();
     this.stopSourceNode();
 
     const startOffset =
       offset !== undefined
-        ? Math.max(0, Math.min(this.currentBuffer.duration - 0.01, offset))
-        : this.pauseOffset >= this.currentBuffer.duration - 0.05
+        ? Math.max(0, Math.min(dur - 0.01, offset))
+        : this.pauseOffset >= dur - 0.05
           ? 0
           : this.pauseOffset;
 
+    if (this.stemMode && this.stemBuffers && this.stemMix) {
+      const anySolo = (Object.keys(this.stemMix) as StemId[]).some((k) => this.stemMix![k].solo);
+      const startWhen = ctx.currentTime + 0.015;
+      let leadSrc: AudioBufferSourceNode | null = null;
+
+      (Object.keys(this.stemBuffers) as StemId[]).forEach((id) => {
+        const ch = this.stemMix![id];
+        const effGain = ch.muted || (anySolo && !ch.solo) ? 0 : ch.gain;
+        const src = ctx.createBufferSource();
+        src.buffer = this.stemBuffers![id];
+        src.playbackRate.value = this.playbackRate;
+
+        const g = ctx.createGain();
+        g.gain.value = effGain;
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-1, Math.min(1, ch.pan));
+
+        src.connect(g);
+        g.connect(p);
+        p.connect(this.inputBus!);
+
+        this.stemSources[id] = src;
+        this.stemGains[id] = g;
+        this.stemPanners[id] = p;
+        if (!leadSrc) leadSrc = src;
+
+        src.start(startWhen, startOffset);
+      });
+
+      this.pauseOffset = startOffset;
+      this.startContextTime = startWhen;
+      this.isPlaying = true;
+
+      if (this.vinylGain && this.lastFx?.lofi.enabled) {
+        this.vinylGain.gain.setTargetAtTime(this.lastFx.lofi.vinylCrackle * 0.35, ctx.currentTime, 0.05);
+      }
+
+      if (leadSrc) {
+        const capturedLead = leadSrc as AudioBufferSourceNode;
+        capturedLead.onended = () => {
+          if (this.stemSources.vocals === capturedLead && this.isPlaying) {
+            this.isPlaying = false;
+            this.pauseOffset = this.getDuration();
+            if (this.vinylGain) {
+              this.vinylGain.gain.setTargetAtTime(0, ctx.currentTime, 0.04);
+            }
+            this.onEndedCallback?.();
+          }
+        };
+      }
+      return;
+    }
+
+    if (!this.currentBuffer) return;
     const src = ctx.createBufferSource();
     src.buffer = this.currentBuffer;
     src.playbackRate.value = this.playbackRate;
@@ -815,8 +945,9 @@ export class StudioAudioEngine {
   }
 
   public seek(seconds: number) {
-    if (!this.currentBuffer) return;
-    const clamped = Math.max(0, Math.min(this.currentBuffer.duration, seconds));
+    const dur = this.getDuration();
+    if (dur <= 0) return;
+    const clamped = Math.max(0, Math.min(dur, seconds));
     if (this.isPlaying) {
       this.play(clamped);
     } else {
@@ -825,13 +956,15 @@ export class StudioAudioEngine {
   }
 
   public getCurrentTime(): number {
-    if (!this.currentBuffer) return 0;
+    const dur = this.getDuration();
+    if (dur <= 0) return 0;
     if (!this.isPlaying || !this.ctx) return this.pauseOffset;
     const elapsed = (this.ctx.currentTime - this.startContextTime) * this.playbackRate;
-    return Math.min(this.currentBuffer.duration, Math.max(0, this.pauseOffset + elapsed));
+    return Math.min(dur, Math.max(0, this.pauseOffset + Math.max(0, elapsed)));
   }
 
   public getDuration(): number {
+    if (this.stemMode && this.stemBuffers) return this.stemBuffers.vocals.duration;
     return this.currentBuffer?.duration ?? 0;
   }
 

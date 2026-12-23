@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Disc3,
   FolderOpen,
+  Mic,
   Pause,
   Play,
   Repeat,
   Repeat1,
+  Scissors,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -14,18 +16,27 @@ import {
 } from 'lucide-react';
 import { audioEngine } from './audio/audioEngine';
 import { DEMO_TRACK_DEFS, extractWaveform, renderDemoTrackBuffer } from './audio/demoTracks';
+import { encodeCompactMonoMp3ForTranscription, renderStemMixBuffer } from './audio/exporters';
 import { cloneFx, createDefaultFxState, GLOBAL_PRESETS } from './audio/presets';
+import { STEM_META, createDefaultStemMix, separateAudioIntoStems } from './audio/stemSeparator';
 import { EffectsRack } from './components/EffectsRack';
+import { KaraokeView } from './components/KaraokeView';
 import { LibraryPanel } from './components/LibraryPanel';
 import { LiveInfoBanner } from './components/LiveInfoBanner';
 import { MacInstallFooterBar } from './components/MacInstallControl';
+import { StemStudio } from './components/StemStudio';
 import { Visualizer } from './components/Visualizer';
 import { WaveformSeek } from './components/WaveformSeek';
 import type {
   ActiveTab,
   FxState,
   GlobalPreset,
+  KaraokeLyrics,
   RepeatMode,
+  SeparatedStemSet,
+  StemId,
+  StemMixState,
+  StemSeparationSettings,
   Track,
   VisualizerMode,
 } from './types/audio';
@@ -38,6 +49,14 @@ import {
   type DiscoveredAudioFile,
 } from './utils/folderImport';
 import { readId3Tags, type ParsedId3Tags } from './utils/id3Parser';
+import {
+  buildTrackLyricsKey,
+  deleteSavedLyrics,
+  loadSavedLyrics,
+  normalizeLyricLines,
+  parseLyricsText,
+  saveLyrics,
+} from './utils/lyricsParser';
 
 const CUSTOM_PRESETS_KEY = 'sonore_custom_presets_v1';
 const MAX_CACHED_BUFFERS = 6;
@@ -99,6 +118,21 @@ export default function App() {
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null);
 
+  // Multi-stem separation & synchronized mixer state
+  const [stemSet, setStemSet] = useState<SeparatedStemSet | null>(null);
+  const [stemMix, setStemMix] = useState<StemMixState>(() => createDefaultStemMix());
+  const [isStemMode, setIsStemMode] = useState(false);
+  const [isSeparating, setIsSeparating] = useState(false);
+  const [separateProgress, setSeparateProgress] = useState<{ pct: number; label: string } | null>(
+    null
+  );
+
+  // Karaoke synchronized lyrics state
+  const [currentLyrics, setCurrentLyrics] = useState<KaraokeLyrics | null>(null);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [transcribeError, setTranscribeError] = useState<string | null>(null);
+
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   // LRU cache of decoded AudioBuffers (keeps memory bounded even with 500+ MP3s)
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
@@ -127,7 +161,19 @@ export default function App() {
   const currentTrack = tracks.find((t) => t.id === currentTrackId) ?? tracks[0];
   const allPresets = [...GLOBAL_PRESETS, ...customPresets];
 
+  // Auto-load saved karaoke lyrics whenever the active track changes
+  useEffect(() => {
+    if (!currentTrack) {
+      setCurrentLyrics(null);
+      return;
+    }
+    const key = buildTrackLyricsKey(currentTrack);
+    setCurrentLyrics(loadSavedLyrics(key));
+    setTranscribeError(null);
+  }, [currentTrack?.id]);
+
   const activeEffectsLabel = [
+    isStemMode ? '4 pistes' : null,
     fx.eq.enabled ? 'Égaliseur' : null,
     fx.filter.enabled ? 'Filtre' : null,
     fx.vocoder.enabled ? 'Vocoder' : null,
@@ -192,6 +238,10 @@ export default function App() {
 
   const ensureTrackBuffer = useCallback(
     async (track: Track): Promise<AudioBuffer> => {
+      if (track.virtualBuffer) {
+        return track.virtualBuffer;
+      }
+
       const cached = buffersRef.current.get(track.id);
       if (cached) {
         // Refresh LRU recency
@@ -235,13 +285,36 @@ export default function App() {
       try {
         audioEngine.ensureContext();
 
-        // Parse ID3 tags immediately if not loaded yet so the live banner updates right away
+        // Parse ID3 tags immediately if not loaded yet so the live banner & lyrics update right away
         if (track.source === 'local' && track.file && !track.metadataLoaded) {
           readId3Tags(track.file)
             .then((tags) => {
               setTracks((prev) =>
                 prev.map((t) => (t.id === track.id && !t.metadataLoaded ? mergeTrackTags(t, tags) : t))
               );
+              const lKey = buildTrackLyricsKey(track);
+              if (!loadSavedLyrics(lKey)) {
+                if (tags.syncedLyrics && tags.syncedLyrics.length > 0) {
+                  const lines = normalizeLyricLines(
+                    tags.syncedLyrics.map((s) => ({ start: s.timeSec, text: s.text })),
+                    track.duration || 180
+                  );
+                  const built: KaraokeLyrics = {
+                    trackKey: lKey,
+                    source: 'id3',
+                    offsetSec: 0,
+                    lines,
+                  };
+                  saveLyrics(built);
+                  if (currentTrackIdRef.current === track.id) setCurrentLyrics(built);
+                } else if (tags.lyricsText) {
+                  const parsed = parseLyricsText(tags.lyricsText, lKey, track.duration || 180, 'id3');
+                  if (parsed) {
+                    saveLyrics(parsed);
+                    if (currentTrackIdRef.current === track.id) setCurrentLyrics(parsed);
+                  }
+                }
+              }
             })
             .catch(() => {});
         }
@@ -251,6 +324,7 @@ export default function App() {
         if (loadTokenRef.current !== token) return;
         audioEngine.loadBuffer(buffer, autoPlay, 0);
         audioEngine.applyFx(fx);
+        setIsStemMode(false);
         setDuration(buffer.duration);
         setCurrentTime(0);
         setIsPlaying(autoPlay);
@@ -278,13 +352,21 @@ export default function App() {
     }
 
     audioEngine.ensureContext();
-    if (!buffersRef.current.has(currentTrack.id) || audioEngine.getDuration() === 0) {
+    if (isStemMode && audioEngine.isInStemMode()) {
+      audioEngine.play();
+      setIsPlaying(true);
+      return;
+    }
+
+    const hasReadyBuffer =
+      Boolean(currentTrack.virtualBuffer) || buffersRef.current.has(currentTrack.id);
+    if (!hasReadyBuffer || audioEngine.getDuration() === 0) {
       await playTrack(currentTrack, true);
     } else {
       audioEngine.play();
       setIsPlaying(true);
     }
-  }, [currentTrack, playTrack]);
+  }, [currentTrack, isStemMode, playTrack]);
 
   const getActiveQueue = useCallback((): Track[] => {
     const ids = filteredTrackIdsRef.current;
@@ -427,7 +509,11 @@ export default function App() {
   }, [handleTogglePlay, duration]);
 
   const handleSelectTrack = (track: Track) => {
-    if (track.id === currentTrackId && buffersRef.current.has(track.id)) {
+    const isLoaded =
+      track.id === currentTrackId &&
+      !isStemMode &&
+      (Boolean(track.virtualBuffer) || buffersRef.current.has(track.id));
+    if (isLoaded) {
       handleTogglePlay();
     } else {
       playTrack(track, true);
@@ -608,25 +694,297 @@ export default function App() {
     setScanProgress(null);
     setImportNotice(null);
     buffersRef.current.forEach((_, key) => {
-      if (key.startsWith('local-')) buffersRef.current.delete(key);
+      if (key.startsWith('local-') || key.startsWith('stem-')) buffersRef.current.delete(key);
     });
-    const currentIsLocal = currentTrackId.startsWith('local-');
+    const currentTrackObj = tracksRef.current.find((t) => t.id === currentTrackId);
+    const currentIsLocal =
+      currentTrackObj?.source === 'local' ||
+      currentTrackId.startsWith('local-') ||
+      currentTrackId.startsWith('stem-');
     if (currentIsLocal) {
       audioEngine.pause();
       setIsPlaying(false);
+      setIsStemMode(false);
       setCurrentTime(0);
       setCurrentTrackId(DEMO_TRACK_DEFS[0].id);
       setDuration(DEMO_TRACK_DEFS[0].duration);
     }
     setTracks((prev) => {
       prev.forEach((t) => {
-        if (t.source === 'local' && t.coverIsObjectUrl && t.coverUrl) {
+        if (t.source === 'local' && !t.isStem && t.coverIsObjectUrl && t.coverUrl) {
           URL.revokeObjectURL(t.coverUrl);
         }
       });
       return prev.filter((t) => t.source === 'demo');
     });
   };
+
+  const handleSeparateTrack = useCallback(
+    async (settings: StemSeparationSettings) => {
+      if (!currentTrack || isSeparating) return;
+      setIsSeparating(true);
+      setErrorBanner(null);
+      setSeparateProgress({ pct: 2, label: 'Décodage audio…' });
+
+      try {
+        audioEngine.ensureContext();
+        const srcBuf = await ensureTrackBuffer(currentTrack);
+        const result = await separateAudioIntoStems(currentTrack, srcBuf, {
+          settings,
+          onProgress: (pct, label) => setSeparateProgress({ pct, label }),
+        });
+
+        const freshMix = createDefaultStemMix();
+        setStemSet(result);
+        setStemMix(freshMix);
+        setDuration(result.duration);
+        setCurrentTime(0);
+        setIsStemMode(true);
+
+        audioEngine.loadStems(result.buffers, freshMix, true, 0);
+        audioEngine.applyFx(fx);
+        setIsPlaying(true);
+      } catch {
+        setErrorBanner(
+          `Impossible de séparer les pistes de « ${currentTrack.title} ». Essayez un morceau plus court ou vérifiez le fichier.`
+        );
+      } finally {
+        setIsSeparating(false);
+        setSeparateProgress(null);
+      }
+    },
+    [currentTrack, ensureTrackBuffer, fx, isSeparating]
+  );
+
+  const handleChangeStemMix = useCallback((next: StemMixState) => {
+    setStemMix(next);
+    audioEngine.setStemMix(next);
+  }, []);
+
+  const handleTogglePlayStems = useCallback(() => {
+    if (!stemSet) return;
+    if (isStemMode && audioEngine.isInStemMode()) {
+      if (audioEngine.getIsPlaying()) {
+        audioEngine.pause();
+        setIsPlaying(false);
+      } else {
+        audioEngine.play();
+        setIsPlaying(true);
+      }
+      return;
+    }
+
+    audioEngine.ensureContext();
+    audioEngine.loadStems(stemSet.buffers, stemMix, true, 0);
+    audioEngine.applyFx(fx);
+    setIsStemMode(true);
+    setDuration(stemSet.duration);
+    setCurrentTime(0);
+    setIsPlaying(true);
+  }, [fx, isStemMode, stemMix, stemSet]);
+
+  const handleSendStemToJukebox = useCallback(
+    async (stemId: StemId | 'karaoke') => {
+      if (!stemSet) return;
+      try {
+        let buf: AudioBuffer;
+        let label: string;
+        if (stemId === 'karaoke') {
+          const karaokeMix = createDefaultStemMix();
+          karaokeMix.vocals.muted = true;
+          buf = await renderStemMixBuffer(stemSet, karaokeMix);
+          label = 'Karaoké (sans voix)';
+        } else {
+          buf = stemSet.buffers[stemId];
+          label = STEM_META.find((m) => m.id === stemId)?.label ?? stemId;
+        }
+
+        const newTrack: Track = {
+          id: `stem-${Date.now()}-${stemId}`,
+          title: `${stemSet.sourceTitle} — ${label}`,
+          artist: stemSet.sourceArtist,
+          album: 'Piste séparée',
+          duration: buf.duration,
+          source: 'local',
+          isStem: true,
+          stemLabel: label,
+          virtualBuffer: buf,
+          waveform: extractWaveform(buf, 96),
+          coverUrl: stemSet.coverUrl,
+          coverIsObjectUrl: false,
+          formatLabel: 'STEM 44.1k',
+          metadataLoaded: true,
+        };
+
+        setTracks((prev) => [newTrack, ...prev]);
+        setImportNotice(`« ${label} » ajouté au Jukebox. Vous pouvez y appliquer les effets du Studio FX.`);
+        await playTrack(newTrack, true);
+      } catch {
+        setErrorBanner('Impossible de préparer cette piste pour le Jukebox.');
+      }
+    },
+    [playTrack, stemSet]
+  );
+
+  const handleUpdateLyrics = useCallback(
+    (next: KaraokeLyrics | null) => {
+      if (!currentTrack) return;
+      const key = buildTrackLyricsKey(currentTrack);
+      if (!next) {
+        deleteSavedLyrics(key);
+        setCurrentLyrics(null);
+      } else {
+        const stamped: KaraokeLyrics = { ...next, trackKey: key };
+        saveLyrics(stamped);
+        setCurrentLyrics(stamped);
+      }
+    },
+    [currentTrack]
+  );
+
+  const handleToggleKaraokeMix = useCallback(() => {
+    if (!stemSet || !currentTrack || stemSet.sourceTrackId !== currentTrack.id) return;
+    const isMuted = stemMix.vocals.muted;
+    const next: StemMixState = {
+      ...stemMix,
+      vocals: { ...stemMix.vocals, muted: !isMuted, solo: false },
+    };
+    setStemMix(next);
+    if (!isStemMode || !audioEngine.isInStemMode()) {
+      audioEngine.ensureContext();
+      audioEngine.loadStems(stemSet.buffers, next, isPlaying, currentTime);
+      audioEngine.applyFx(fx);
+      setIsStemMode(true);
+    } else {
+      audioEngine.setStemMix(next);
+    }
+  }, [currentTime, currentTrack, fx, isPlaying, isStemMode, stemMix, stemSet]);
+
+  const handleTranscribeCurrentTrack = useCallback(async () => {
+    if (!currentTrack || isTranscribing) return;
+    setIsTranscribing(true);
+    setTranscribeError(null);
+    try {
+      audioEngine.ensureContext();
+      // Prefer the isolated Vocals stem when already separated for cleaner transcription!
+      const useVocalStem = stemSet && stemSet.sourceTrackId === currentTrack.id;
+      const srcBuf = useVocalStem
+        ? stemSet.buffers.vocals
+        : await ensureTrackBuffer(currentTrack);
+
+      const { base64, mimeType } = await encodeCompactMonoMp3ForTranscription(srcBuf, 300);
+
+      const resp = await fetch('/api/karaoke/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioBase64: base64,
+          mimeType,
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          durationSec: srcBuf.duration,
+        }),
+      });
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Impossible de transcrire cet audio.');
+      }
+
+      const rawLines = Array.isArray(data?.lines) ? data.lines : [];
+      if (rawLines.length === 0) {
+        setTranscribeError(
+          'Aucune parole chantée détectée dans ce morceau. Essayez un MP3 avec voix ou importez un fichier .LRC.'
+        );
+        return;
+      }
+
+      const key = buildTrackLyricsKey(currentTrack);
+      const normalized = normalizeLyricLines(rawLines, srcBuf.duration);
+      const built: KaraokeLyrics = {
+        trackKey: key,
+        source: 'transcribed',
+        offsetSec: 0,
+        language: typeof data?.language === 'string' ? data.language : undefined,
+        lines: normalized,
+      };
+      saveLyrics(built);
+      setCurrentLyrics(built);
+
+      // Automatically translate into French right underneath when the song isn't in French
+      const lang = (built.language ?? '').toLowerCase();
+      if (lang && lang !== 'none' && !lang.startsWith('fr')) {
+        setImportNotice(
+          `Paroles synchronisées détectées (${normalized.length} lignes). Traduction française en cours…`
+        );
+        void translateLyricsObject(built, currentTrack.title, currentTrack.artist);
+      } else {
+        setImportNotice(
+          `Paroles synchronisées détectées (${normalized.length} lignes${
+            useVocalStem ? ' depuis la piste Voix isolée' : ''
+          }).`
+        );
+      }
+    } catch (err) {
+      setTranscribeError(
+        err instanceof Error ? err.message : 'Erreur lors de la transcription audio.'
+      );
+    } finally {
+      setIsTranscribing(false);
+    }
+  }, [currentTrack, ensureTrackBuffer, isTranscribing, stemSet]);
+
+  const translateLyricsObject = useCallback(
+    async (targetLyrics: KaraokeLyrics, title: string, artist: string) => {
+      setIsTranslating(true);
+      setTranscribeError(null);
+      try {
+        const resp = await fetch('/api/karaoke/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            lines: targetLyrics.lines.map((l) => l.text),
+            title,
+            artist,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data?.error || 'Impossible de traduire les paroles en français.');
+        }
+
+        const translations = Array.isArray(data?.translations) ? data.translations : [];
+        const updated: KaraokeLyrics = {
+          ...targetLyrics,
+          translationLang: 'fr',
+          language:
+            targetLyrics.language ||
+            (typeof data?.detectedLanguage === 'string' ? data.detectedLanguage : undefined),
+          lines: targetLyrics.lines.map((line, i) => ({
+            ...line,
+            translation: typeof translations[i] === 'string' ? translations[i] : line.translation,
+          })),
+        };
+        saveLyrics(updated);
+        if (currentTrackIdRef.current && buildTrackLyricsKey(tracksRef.current.find((t) => t.id === currentTrackIdRef.current) ?? tracksRef.current[0]) === targetLyrics.trackKey) {
+          setCurrentLyrics(updated);
+        }
+        setImportNotice('Traduction française ajoutée sous chaque ligne du karaoké.');
+      } catch (err) {
+        setTranscribeError(
+          err instanceof Error ? err.message : 'Erreur lors de la traduction française.'
+        );
+      } finally {
+        setIsTranslating(false);
+      }
+    },
+    []
+  );
+
+  const handleTranslateCurrentLyrics = useCallback(() => {
+    if (!currentTrack || !currentLyrics || isTranslating) return;
+    void translateLyricsObject(currentLyrics, currentTrack.title, currentTrack.artist);
+  }, [currentLyrics, currentTrack, isTranslating, translateLyricsObject]);
 
   const handleFilteredTracksChange = useCallback((ids: string[]) => {
     filteredTrackIdsRef.current = ids;
@@ -733,6 +1091,8 @@ export default function App() {
           >
             {[
               { id: 'deck' as ActiveTab, label: 'Platine' },
+              { id: 'karaoke' as ActiveTab, label: 'Karaoké' },
+              { id: 'stems' as ActiveTab, label: 'Pistes' },
               { id: 'effects' as ActiveTab, label: 'Studio FX' },
               { id: 'library' as ActiveTab, label: 'Bibliothèque' },
             ].map((item) => (
@@ -777,6 +1137,8 @@ export default function App() {
           duration={duration}
           activeEffectsLabel={activeEffectsLabel || 'Son pur'}
           scanProgress={scanProgress}
+          lyrics={currentLyrics}
+          onOpenKaraoke={() => setActiveTab('karaoke')}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrev}
           onNext={() => handleNext(false)}
@@ -981,6 +1343,24 @@ export default function App() {
                           ))}
                         </div>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('karaoke')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md border border-[#32323B] bg-[#1C1C21] hover:border-[#E59A3D] text-xs font-medium text-[#F4F4F0] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Mic className="w-3.5 h-3.5 text-[#E59A3D]" />
+                        Karaoké
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('stems')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md border border-[#32323B] bg-[#1C1C21] hover:border-[#E59A3D] text-xs font-medium text-[#F4F4F0] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Scissors className="w-3.5 h-3.5 text-[#E59A3D]" />
+                        Séparer pistes
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1035,6 +1415,56 @@ export default function App() {
               onToggleMic={handleToggleMic}
             />
           </>
+        )}
+
+        {/* KARAOKE (Word-by-word highlighted lyrics stage) */}
+        {activeTab === 'karaoke' && (
+          <KaraokeView
+            track={currentTrack}
+            lyrics={currentLyrics}
+            currentTime={currentTime}
+            duration={isStemMode && stemSet ? stemSet.duration : duration}
+            isPlaying={isPlaying}
+            stemSet={stemSet}
+            isKaraokeMixActive={isStemMode && stemMix.vocals.muted}
+            isTranscribing={isTranscribing}
+            isTranslating={isTranslating}
+            transcribeError={transcribeError}
+            onTogglePlay={handleTogglePlay}
+            onSeek={(sec) => {
+              audioEngine.seek(sec);
+              setCurrentTime(sec);
+            }}
+            onUpdateLyrics={handleUpdateLyrics}
+            onTranscribe={handleTranscribeCurrentTrack}
+            onTranslate={handleTranslateCurrentLyrics}
+            onToggleKaraokeMix={handleToggleKaraokeMix}
+            onClearTranscribeError={() => setTranscribeError(null)}
+          />
+        )}
+
+        {/* PISTES (Multi-Stem Separation & MP3/WAV/Video Export) */}
+        {activeTab === 'stems' && (
+          <StemStudio
+            currentTrack={currentTrack}
+            stemSet={stemSet}
+            stemMix={stemMix}
+            isStemPlaying={isStemMode && isPlaying}
+            isPlaying={isPlaying}
+            currentTime={currentTime}
+            duration={isStemMode && stemSet ? stemSet.duration : duration}
+            isSeparating={isSeparating}
+            separateProgress={separateProgress}
+            lyrics={currentLyrics}
+            onSeparate={handleSeparateTrack}
+            onChangeMix={handleChangeStemMix}
+            onTogglePlayStems={handleTogglePlayStems}
+            onSeek={(sec) => {
+              audioEngine.seek(sec);
+              setCurrentTime(sec);
+            }}
+            onSendStemToJukebox={handleSendStemToJukebox}
+          />
         )}
 
         {/* STUDIO FX FULL VIEW */}
