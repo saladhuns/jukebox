@@ -192,7 +192,7 @@ export interface KaraokeLyrics {
   translationLang?: string;
 }
 
-export type ActiveTab = 'deck' | 'karaoke' | 'stems' | 'effects' | 'library';
+export type ActiveTab = 'deck' | 'karaoke' | 'stems' | 'effects' | 'library' | 'encoder' | 'youtube';
 
 export type RackModuleId =
   | 'eq'
